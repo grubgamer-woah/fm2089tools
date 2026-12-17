@@ -397,7 +397,7 @@ function wrapStudio() {
   namesTab();
   // the Studio writes "ROM: …" there once its page has loaded; say who is signed in instead
   const base = () => { $('#base').innerHTML = `Signed in as ${meLink()} · script uploaded ${esc(O.meta.made)}${O.meta.uploaded ? ' by ' + esc(nm(O.meta.uploaded)) : ''}`; };
-  const wait = setInterval(() => { if (S.entries.length) { clearInterval(wait); base(); numberLines(); buildParts(); clonesFilter(); if (O.isAdmin) renderTabs(); listenClaims(); reviewSetup().then(partsNotMtl).then(menuNamesCaps).then(linkCopies).catch(err => console.warn('review setup', err.message)); reviewMeter(); } }, 200);
+  const wait = setInterval(() => { if (S.entries.length) { clearInterval(wait); base(); numberLines(); buildParts(); clonesFilter(); if (O.isAdmin) renderTabs(); listenClaims(); reviewSetup().then(partsNotMtl).then(menuNamesCaps).then(linkCopies).then(copyTags).catch(err => console.warn('review setup', err.message)); reviewMeter(); } }, 200);
   base();
   O.showBase = base;
   renderPresence();
@@ -1838,8 +1838,19 @@ function liveReviewed(ids) {
   if (S.current && ids.has(S.current)) reviewedBox(S.current);
 }
 
+// a linked line (master and its copies, see copyLines) is ticked or unticked as one
+function linkGroup(id) {
+  const links = O.layout.links || {}, master = links[id] || id;
+  return [master, ...Object.keys(links).filter(f => links[f] === master)].filter(i => O.byId[i]);
+}
 function setReviewed(id, on) {
-  return fb.updateDoc(ref('files', O.byId[id].file), new fb.FieldPath('reviewed', id), on ? mark() : fb.deleteField());
+  const ids = linkGroup(id), v = on ? mark() : fb.deleteField();
+  if (ids.length < 2) return fb.updateDoc(ref('files', O.byId[id].file), new fb.FieldPath('reviewed', id), v);
+  const perFile = {};
+  for (const i of ids) (perFile[O.byId[i].file] ||= []).push(new fb.FieldPath('reviewed', i), v);
+  const batch = fb.writeBatch(db);
+  for (const [file, args] of Object.entries(perFile)) batch.update(ref('files', file), ...args);
+  return batch.commit();
 }
 
 function autoReview(id) {
@@ -1909,6 +1920,29 @@ async function linkCopies() {
   }
   if (list.length) await writeLines(list);
   await fb.setDoc(ref('meta', 'reviewed'), {linksSynced: mark()}, {merge: true});
+}
+// one-time step (admin asked 2026-12-17): every linked copy gets its master's tags (reviewed, edited, MTL, done)
+async function copyTags() {
+  if (!O.isAdmin || !Object.keys(O.layout.links || {}).length) return;
+  const flags = await fb.getDoc(ref('meta', 'reviewed'));
+  if (flags.exists() && flags.data().copyTags) return;
+  const list = [], ticks = {};
+  for (const [copy, master] of Object.entries(O.layout.links)) {
+    if (!O.byId[copy] || !O.byId[master]) continue;
+    const c = entryOf(copy), next = {...c}, m = entryOf(master);
+    for (const f of SHARED) { if (m[f] === undefined) delete next[f]; else next[f] = m[f]; }
+    if (JSON.stringify(next) !== JSON.stringify(c)) list.push([copy, next]);
+    const r = reviewedOf(master), rc = reviewedOf(copy);
+    if (!!r !== !!rc) (ticks[O.byId[copy].file] ||= []).push(new fb.FieldPath('reviewed', copy), r ? {e: r.e, t: r.t} : fb.deleteField());
+  }
+  if (list.length) await writeLines(list);
+  const files = Object.entries(ticks);
+  for (let i = 0; i < files.length; i += 20) {
+    const batch = fb.writeBatch(db);
+    for (const [file, args] of files.slice(i, i + 20)) batch.update(ref('files', file), ...args);
+    await batch.commit();
+  }
+  await fb.setDoc(ref('meta', 'reviewed'), {copyTags: mark()}, {merge: true});
 }
 const MTL_SOURCE = /^Source: Claude's machine translation \(MTL\)\.( Since edited by a person\.)?$/;
 async function partsNotMtl() {
