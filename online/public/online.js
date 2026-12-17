@@ -266,6 +266,11 @@ function listen() {
       return;
     }
     O.meta = meta; O.layout = JSON.parse(meta.layout);
+    // the lines the game stores twice (links.py in the Studio): from the online pack, else from links.json
+    if (!Object.keys(O.layout.links || {}).length) {
+      try { const j = await (await fetch('links.json')).json(); O.layout.links = j.links; O.layout.similar = j.similar; }
+      catch (err) { console.warn('links.json', err.message); }
+    }
     if (!O.font) {
       const [font, portraits] = await Promise.all([fb.getDoc(ref('meta', 'font')), fb.getDoc(ref('meta', 'portraits'))]);
       O.font = JSON.parse(font.data().json); O.portraits = JSON.parse(portraits.data().json);
@@ -392,7 +397,7 @@ function wrapStudio() {
   namesTab();
   // the Studio writes "ROM: …" there once its page has loaded; say who is signed in instead
   const base = () => { $('#base').innerHTML = `Signed in as ${meLink()} · script uploaded ${esc(O.meta.made)}${O.meta.uploaded ? ' by ' + esc(nm(O.meta.uploaded)) : ''}`; };
-  const wait = setInterval(() => { if (S.entries.length) { clearInterval(wait); base(); numberLines(); buildParts(); clonesFilter(); if (O.isAdmin) renderTabs(); listenClaims(); reviewSetup().then(partsNotMtl).then(menuNamesCaps).catch(err => console.warn('review setup', err.message)); reviewMeter(); } }, 200);
+  const wait = setInterval(() => { if (S.entries.length) { clearInterval(wait); base(); numberLines(); buildParts(); clonesFilter(); if (O.isAdmin) renderTabs(); listenClaims(); reviewSetup().then(partsNotMtl).then(menuNamesCaps).then(linkCopies).catch(err => console.warn('review setup', err.message)); reviewMeter(); } }, 200);
   base();
   O.showBase = base;
   renderPresence();
@@ -1882,6 +1887,29 @@ async function menuNamesCaps() {
   if (list.length) await writeLines(list);
   await fb.setDoc(ref('meta', 'reviewed'), {menuNamesCaps: mark()}, {merge: true});
 }
+// one-time step (admin asked 2026-12-16): the lines the game stores twice get one English. The master (earlier
+// mission) wins, unless only the copy was edited by a person; the losing English is kept in that line's note.
+async function linkCopies() {
+  if (!O.isAdmin || !Object.keys(O.layout.links || {}).length) return;
+  const flags = await fb.getDoc(ref('meta', 'reviewed'));
+  if (flags.exists() && flags.data().linksSynced) return;
+  const list = [], keep = (cur, lost) => {
+    const note = (cur.note ? cur.note + '\n' : '') + 'English before linking: ' + lost.replace(/\n/g, ' / ');
+    return {...cur, note};
+  };
+  for (const [copy, master] of Object.entries(O.layout.links)) {
+    if (!O.byId[copy] || !O.byId[master]) continue;
+    const c = entryOf(copy), m = entryOf(master);
+    const copyWins = c.en !== undefined && (m.en === undefined || (c.edited && !m.edited));
+    const [win, lose, loseId] = copyWins ? [c, m, master] : [m, c, copy];
+    const next = {...lose};
+    for (const f of SHARED) { if (win[f] === undefined) delete next[f]; else next[f] = win[f]; }
+    const after = lose.en !== undefined && lose.en !== win.en ? keep(next, lose.en) : next;
+    if (JSON.stringify(after) !== JSON.stringify(lose)) list.push([loseId, after]);
+  }
+  if (list.length) await writeLines(list);
+  await fb.setDoc(ref('meta', 'reviewed'), {linksSynced: mark()}, {merge: true});
+}
 const MTL_SOURCE = /^Source: Claude's machine translation \(MTL\)\.( Since edited by a person\.)?$/;
 async function partsNotMtl() {
   if (!O.isAdmin) return;
@@ -2263,7 +2291,7 @@ async function uploadPack(pack, status) {
   await fb.setDoc(ref('meta', 'portraits'), {json: JSON.stringify(pack.portraits)});
   const layout = {groups: pack.groups, dialogue_groups: pack.dialogue_groups, screen_width: pack.screen_width, hero: pack.hero,
     controls: pack.controls, control_range: pack.control_range, default_speakers: pack.default_speakers, default_faces: pack.default_faces,
-    credits: pack.credits, links: pack.links || {}, similar: pack.similar || []};
+    credits: pack.credits, ...(pack.links ? {links: pack.links, similar: pack.similar || []} : {})};
   await fb.setDoc(ref('meta', 'script'), {version: 2, made: pack.made, layout: JSON.stringify(layout), uploaded: {n: O.name, e: O.email, t: now()}});
   return kept;
 }

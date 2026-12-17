@@ -17,6 +17,12 @@ SHARED = ('en', 'mtl', 'edited', 'done')
 STORY_FILE = re.compile(r'^MsgLabels_(station|tactics)_\d')
 
 
+def same_text(e):
+    """What two lines must share to use one English: the speaker and the words. Whether the name sits on its own
+    line is the Studio's to add (Catalog.full_text), and line breaks and spaces are left out (the English has its own)."""
+    return f"{e.get('speaker') or ''}\0" + re.sub(r'\s+', '', e.get('body', e['jp']))
+
+
 def find(entries):
     """Return (links {follower: master}, similar [(follower, master, ratio)]) for the catalog's entries."""
     files = {}
@@ -32,7 +38,7 @@ def find(entries):
             if a.split('_')[1] != b.split('_')[1]:
                 continue
             ea, eb = files[a], files[b]
-            ja, jb = [e['jp'] for e in ea], [e['jp'] for e in eb]
+            ja, jb = [same_text(e) for e in ea], [same_text(e) for e in eb]
             sm = difflib.SequenceMatcher(None, ja, jb, autojunk=False)
             ops = sm.get_opcodes()
             same = sum(i2-i1 for op, i1, i2, _, _ in ops if op == 'equal')
@@ -41,7 +47,7 @@ def find(entries):
             for op, i1, i2, j1, j2 in ops:
                 if op == 'equal':
                     for i, j in zip(range(i1, i2), range(j1, j2)):
-                        if ja[i].strip() and eb[j]['id'] not in links:
+                        if ja[i].strip('\0') and eb[j]['id'] not in links:
                             links[eb[j]['id']] = links.get(ea[i]['id'], ea[i]['id'])
                 elif op == 'replace':
                     for i, j in zip(range(i1, i2), range(j1, j2)):
