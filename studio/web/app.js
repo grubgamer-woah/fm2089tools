@@ -2,7 +2,7 @@
 const $ = s => document.querySelector(s);
 const PAGE = 200;
 const COLORS = {E8F5: '#303030', E8F6: '#ff5a5a', E8F7: '#ffe14d', E8F8: '#6aa8ff', E8F9: null};
-const S = {config: null, entries: [], project: {}, speakers: {}, defaultSpeakers: {}, faces: {}, defaultFaces: {}, portraits: [], speakerCounts: {}, font: null, group: 'story', page: 0, current: null, filtered: [], dirty: false, checkTimer: null};
+const S = {config: null, entries: [], project: {}, speakers: {}, defaultSpeakers: {}, faces: {}, defaultFaces: {}, links: {}, similar: {}, portraits: [], speakerCounts: {}, font: null, group: 'story', page: 0, current: null, filtered: [], dirty: false, checkTimer: null};
 
 async function api(path, body) {
   const opts = body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: typeof body === 'string' ? body : JSON.stringify(body)};
@@ -36,7 +36,7 @@ async function start() {
   for (const b of ['#build', '#validate', '#import', '#import-multi', '#export-script', '#export-web', '#titles', '#credits', '#fonts']) $(b).disabled = false;
   $('#base').textContent = 'ROM: ' + S.config.rom;
   const [cat, font] = await Promise.all([api('/api/catalog'), api('/api/font')]);
-  S.entries = cat.entries; S.project = cat.project;
+  S.entries = cat.entries; S.project = cat.project; setLinks(cat);
   S.speakers = cat.speakers; S.defaultSpeakers = cat.default_speakers;
   S.faces = cat.faces; S.defaultFaces = cat.default_faces; S.portraits = cat.portraits;
   S.speakerCounts = {};
@@ -73,6 +73,14 @@ function fullText(e, body) {
 }
 
 // Text the game already shows in English (romaji names, part names like RAPTOR FX+1) counts as translated
+// Lines the game stores twice (base files after a mission choice): a linked copy uses its master's English
+function setLinks(cat) {
+  S.links = cat.links || {}; S.similar = {};
+  for (const [f, m, r] of cat.similar || []) S.similar[f] = [m, r];
+}
+function copiesOf(id) { return Object.keys(S.links).filter(f => S.links[f] === id); }
+function lineName(id) { const e = S.byId[id]; return e ? `${e.mission ? 'Mission ' + e.mission + ' · ' : ''}${e.file.replace('MsgLabels_', '')} #${e.index}` : id; }
+
 function translated(e) { return (S.project[e.id] && S.project[e.id].en !== undefined) || !!e.english || !!e.codes; }
 // Text the game never shows (test messages, graphics replaced by pictures); a person can change it per entry
 function isHidden(e) { const p = S.project[e.id]; return p && p.hidden !== undefined ? p.hidden : !!e.unused; }
@@ -126,10 +134,13 @@ function fillFiles() {
 function applyFilter() {
   const q = $('#search').value.trim().toLowerCase();
   const file = $('#file').value, status = $('#status').value, empty = $('#empty').checked, speaker = $('#speaker').value;
-  const hide = $('#hide-unused').checked;
+  const hide = $('#hide-unused').checked, hideCopies = $('#hide-copies').checked;
   S.filtered = S.entries.filter(e => {
     if (status === 'hidden' ? !isHidden(e) : hide && isHidden(e)) return false;
     if (e.group !== S.group && !q) return false;
+    if (hideCopies && S.links[e.id] && status !== 'linked') return false;
+    if (status === 'linked' && !S.links[e.id] && !copiesOf(e.id).length) return false;
+    if (status === 'similar' && !(S.similar[e.id] && !S.links[e.id])) return false;
     if (file && e.file !== file) return false;
     if (speaker === '-' ? e.speaker : speaker && e.speaker !== speaker) return false;
     const p = S.project[e.id] || {};
@@ -176,6 +187,9 @@ function rowEl(e) {
   b.dataset.id = e.id;
   const badges = (p.mtl ? '<span class="badge warn" title="Claude\'s machine translation">MTL</span> ' : '') +
     (p.edited ? '<span class="badge person" title="Edited by a person">edited</span> ' : '') +
+    (S.links[e.id] ? `<span class="badge link" title="Uses the English of ${esc(lineName(S.links[e.id]))}">linked copy</span> ` : '') +
+    (copiesOf(e.id).length ? `<span class="badge link" title="${copiesOf(e.id).length} linked cop${copiesOf(e.id).length === 1 ? 'y uses' : 'ies use'} this English">master</span> ` : '') +
+    (S.similar[e.id] && !S.links[e.id] ? `<span class="badge warn" title="Almost the same Japanese as ${esc(lineName(S.similar[e.id][0]))}">similar</span> ` : '') +
     (p.done ? '<span class="badge done">done</span> ' : '') + (p.note ? '<span class="badge">note</span> ' : '') +
     (isHidden(e) ? '<span class="badge hidden" title="Not shown in game; left out of the totals">not in game</span>' : '');
   b.innerHTML = (e.speaker ? faceImg(e.speaker) + '<div class="row-text">' : '') + `<div class="meta"><span>${esc(e.file.replace('MsgLabels_', ''))} #${e.index}</span><span>${badges}</span></div>` +
@@ -210,6 +224,50 @@ function jpHtml(text) {
   });
 }
 
+function linkBar(e) {
+  // the online editor shows the links the PC Studio made; only the PC Studio links and unlinks
+  const pc = S.config.rom !== 'online';
+  const goto = id => `<button class="link-btn" data-goto-line="${esc(id)}">${esc(lineName(id))}</button>`;
+  if (S.links[e.id]) {
+    return `<div class="sub art link-bar">Linked copy of ${goto(S.links[e.id])}: the game shows this line twice, so it uses that line's English.
+      Changing the English here changes the master and every copy.${pc ? ' <button data-link="">Unlink</button>' : ''}</div>`;
+  }
+  const copies = copiesOf(e.id);
+  let html = copies.length ? `<div class="sub art link-bar">Master line: ${copies.length === 1 ? 'this copy uses' : 'these copies use'} its English: ${copies.map(goto).join(' ')}</div>` : '';
+  if (S.similar[e.id]) {
+    const [m, r] = S.similar[e.id];
+    html += `<div class="sub art link-bar">Similar to ${goto(m)} (${Math.round(r * 100)}% the same Japanese; not linked because the Japanese differs a little).
+      ${pc ? `<button data-link="${esc(m)}">Link to it</button>` : ''}</div>`;
+  }
+  return html;
+}
+
+function gotoLine(id) {
+  const e = S.byId[id]; if (!e) return;
+  if (S.links[id] && $('#hide-copies').checked) { $('#hide-copies').checked = false; }
+  if (e.group !== S.group) { S.group = e.group; $('#file').value = ''; renderTabs(); fillFiles(); }
+  applyFilter();
+  const n = S.filtered.findIndex(x => x.id === id);
+  if (n >= 0) { S.page = Math.floor(n / PAGE); renderRows(); }
+  select(id).then(() => { const r = document.querySelector(`.row[data-id="${CSS.escape(id)}"]`); if (r) r.scrollIntoView({block: 'center'}); });
+}
+
+async function setLink(id, master) {
+  if (S.dirty) await save(false);
+  const r = await api('/api/link', {id, master: master || null});
+  S.links = r.links || {};
+  takeEntries(r.entries);
+  flash(master ? 'Linked: this line now uses the master\'s English' : 'Unlinked: this line has its own English now');
+  applyFilter(); renderEditor();
+}
+
+function takeEntries(entries) {
+  for (const [i, p] of Object.entries(entries || {})) {
+    if (Object.keys(p).length) S.project[i] = p; else delete S.project[i];
+    refreshRow(i);
+  }
+}
+
 function renderEditor() {
   const e = S.byId[S.current]; const p = S.project[e.id] || {};
   const tags = [...new Set(e.body.match(/«(?!g:)[^»]+»/g) || [])];
@@ -219,6 +277,7 @@ function renderEditor() {
     ${e.art ? `<div class="sub art">${esc(e.art)}</div>` : ''}
     ${e.codes ? '<div class="sub art">Only codes: the game fills these in (names, numbers), so there are no words to translate and it counts as translated.</div>' : ''}
     ${e.english ? '<div class="sub art">The game already shows this in English, so it counts as translated without any English typed here.</div>' : ''}
+    ${linkBar(e)}
     ${e.speaker ? `<div class="speaker-bar"><button id="face-pick" class="face-button" title="Pick this speaker's portrait">${faceImg(e.speaker, 'face big')}</button><span>Speaker <b>${esc(e.speaker)}</b> · ${fmt(S.speakerCounts[e.speaker])} lines</span>
       <label class="inline">English name <input id="speaker-en" value="${esc(S.speakers[e.speaker] || '')}" placeholder="${esc(S.defaultSpeakers[e.speaker] || 'Not translated yet')}"></label>
       <button id="speaker-save" title="Changes this name on every line this speaker says">Save name everywhere</button></div>` : ''}
@@ -255,6 +314,8 @@ function renderEditor() {
   }
   $('#copy-jp').onclick = () => { en.value = e.body; S.dirty = true; personEdit(); scheduleCheck(); en.focus(); };
   $('#prev').onclick = () => step(-1); $('#next').onclick = () => step(1);
+  document.querySelectorAll('[data-goto-line]').forEach(b => b.onclick = () => gotoLine(b.dataset.gotoLine));
+  document.querySelectorAll('[data-link]').forEach(b => b.onclick = () => setLink(e.id, b.dataset.link));
   document.querySelectorAll('[data-insert], .tag').forEach(b => b.onclick = () => insert(b.dataset.insert || b.dataset.tag));
   scheduleCheck(0);
 }
@@ -358,6 +419,7 @@ async function save(explicit, clearing = false) {
     return false;
   }
   if (Object.keys(r.entry).length) S.project[id] = r.entry; else delete S.project[id];
+  takeEntries(r.entries);
   S.dirty = false;
   flash(explicit ? 'Saved' : 'Saved previous entry');
   refreshRow(id); renderTabsCounts();
@@ -696,7 +758,7 @@ async function importFiles(fileList) {
     $('#import-apply').disabled = true;
     const r = await api('/api/import/apply', {files, choices});
     if (!r.ok) { showJob(`<h3 class="bad">Import stopped</h3><p>${esc(r.error)}</p>`); return; }
-    const cat = await api('/api/catalog'); S.project = cat.project; S.speakers = cat.speakers; S.faces = cat.faces;
+    const cat = await api('/api/catalog'); S.project = cat.project; S.speakers = cat.speakers; S.faces = cat.faces; setLinks(cat);
     renderTabs(); applyFilter(); if (S.current) renderEditor();
     showJob(`<h3 class="ok">Import finished</h3><p>${fmt(r.changed)} change${r.changed === 1 ? '' : 's'} applied.${r.backup ? ` Your script before the import is saved as <code>${esc(r.backup)}</code>.` : ''}</p>`);
   };
@@ -722,6 +784,12 @@ $('#file').onchange = $('#status').onchange = $('#empty').onchange = () => { S.p
 try { $('#hide-unused').checked = localStorage.getItem('hideUnused') !== 'no'; } catch (err) {}
 $('#hide-unused').onchange = () => {
   try { localStorage.setItem('hideUnused', $('#hide-unused').checked ? 'yes' : 'no'); } catch (err) {}
+  S.page = 0; applyFilter();
+};
+// "Hide linked copies" is remembered in this browser; it starts ticked, so each shared line is listed once
+try { $('#hide-copies').checked = localStorage.getItem('hideCopies') !== 'no'; } catch (err) {}
+$('#hide-copies').onchange = () => {
+  try { localStorage.setItem('hideCopies', $('#hide-copies').checked ? 'yes' : 'no'); } catch (err) {}
   S.page = 0; applyFilter();
 };
 $('#prev-page').onclick = () => { S.page--; renderRows(); $('#rows').scrollTop = 0; };

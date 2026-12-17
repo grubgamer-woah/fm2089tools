@@ -140,3 +140,5 @@ label.pick small{color:var(--muted)}
 .credits-preview{position:sticky;top:12px}
 .credits-preview img{display:block;width:256px;image-rendering:pixelated;border:1px solid var(--line);margin-top:6px;background:#000}
 .credits-preview.all{max-height:80vh;overflow:auto}
+.badge.link{border-color:#c9a0ff;color:#c9a0ff}
+.link-bar button{padding:1px 6px;font-size:11px;margin:0 2px}

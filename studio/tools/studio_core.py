@@ -22,6 +22,7 @@ import groupart
 import heroname
 import koname
 import labels
+import links
 import msgcodec
 import ndsrom
 import options
@@ -232,6 +233,8 @@ class Catalog:
             if reason:
                 e['unused'] = reason
         self._play_order()
+        # lines the game stores twice (base files after a mission choice), see links.py
+        self.twins, self.similar = links.find(self.entries)
 
     def _play_order(self):
         """Put story text in the order the game plays it.
@@ -332,6 +335,7 @@ class Project:
         self.images = {}  # mission title name -> replacement PNG, relative to the project folder
         self.settings = {}  # build switches, such as staticons.SETTING
         self.credits = {}  # the team's section in the closing credits (see credits.py); empty = the game's own
+        self.links = None  # {follower id: master id}, see links.py; None = not linked yet (seeded on first load)
         source = self.path if self.path.exists() else BUNDLED if self.path == PROJECT and BUNDLED.is_file() else None
         self.stamp = self.disk_stamp()
         if source:
@@ -342,6 +346,7 @@ class Project:
             self.images = data.get('images', {})
             self.settings = data.get('settings', {})
             self.credits = data.get('credits', {})
+            self.links = data.get('links')
         # A PNG in images/ counts even if an older Studio saved the project without it
         for png in sorted(self.image_dir.glob('mtittle_bg_??.png')):
             self.images.setdefault(png.stem, f'images/{png.name}')
@@ -382,7 +387,9 @@ class Project:
         data = {'application': 'fm2089-translation-studio', 'version': 1, 'rom_md5': CLEAN_MD5,
                 'saved': dt.datetime.now().isoformat(timespec='seconds'),
                 'speakers': self.speakers, 'faces': self.faces, 'images': dict(sorted(self.images.items())),
-                'settings': self.settings, 'credits': self.credits, 'entries': self.entries}
+                'settings': self.settings, 'credits': self.credits, 'links': self.links, 'entries': self.entries}
+        if self.links is None:
+            del data['links']
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
         os.replace(tmp, self.path)
         self.stamp = self.disk_stamp()
@@ -417,7 +424,38 @@ class Project:
     def set(self, entry_id, en=None, note=None, done=None, mtl=None, edited=None, hidden=None):
         """mtl = the English is Claude's machine translation; edited = a person changed the English.
         Any change to the English counts as a person's edit, which also clears mtl.
-        hidden = True/False overrides whether the entry counts as not shown in game; '' drops the override."""
+        hidden = True/False overrides whether the entry counts as not shown in game; '' drops the override.
+        A linked copy's English and flags go to its master and from there to every copy (links.py);
+        notes and "not in game" stay on each line. Returns the ids whose entry changed."""
+        master = (self.links or {}).get(entry_id)
+        if master and any(v is not None for v in (en, done, mtl, edited)):
+            self._set(master, en=en, done=done, mtl=mtl, edited=edited)
+            self._set(entry_id, note=note, hidden=hidden)
+            return list(dict.fromkeys([master, entry_id, *links.sync(self, master)]))
+        self._set(entry_id, en=en, note=note, done=done, mtl=mtl, edited=edited, hidden=hidden)
+        return [entry_id, *(links.sync(self, entry_id) if self.links else [])]
+
+    def link(self, follower, master):
+        """Make follower use master's English (master=None unlinks). Returns the ids whose entry changed."""
+        self.links = dict(self.links or {})
+        if not master:
+            self.links.pop(follower, None)
+            return [follower]
+        master = self.links.get(master, master)
+        if master == follower:
+            return []
+        for f, m in list(self.links.items()):
+            if m == follower:
+                self.links[f] = master
+        self.links[follower] = master
+        if 'en' not in self.entries.get(master, {}) and 'en' in self.entries.get(follower, {}):
+            # only the copy is translated: its English becomes the master's
+            self.entries.setdefault(master, {}).update(
+                {k: v for k, v in self.entries[follower].items() if k in links.SHARED})
+            return [follower, master, *links.sync(self, master)]
+        return [follower, *links.sync(self, master)]
+
+    def _set(self, entry_id, en=None, note=None, done=None, mtl=None, edited=None, hidden=None):
         cur = dict(self.entries.get(entry_id, {}))
         if hidden == '':
             cur.pop('hidden', None)
@@ -512,6 +550,11 @@ def import_project(catalog, project, text):
     for sid, p in data.get('entries', {}).items():
         if sid not in catalog.by_id:
             unknown.append(sid); continue
+        master = (project.links or {}).get(sid)
+        if master and master in data['entries']:
+            # a linked copy takes its English from its master's line in the same file
+            project.set(sid, note=p.get('note'))
+            continue
         project.set(sid, en=p.get('en'), note=p.get('note'), done=p.get('done'),
                     mtl=p.get('mtl') if p.get('en') == project.entries.get(sid, {}).get('en') else None)
         count += 'en' in p
@@ -567,7 +610,7 @@ def web_pack(catalog, project):
         'credits': {'base': credits.original(catalog.rom), 'width': credits.WIDTH, 'positions': credits.POSITIONS,
                     'default': credits.DEFAULT, 'tiles': base64.b64encode(staff.tiles).decode('ascii'), 'palettes': staff.palettes},
         'entries': entries,
-        'text': project.entries, 'speakers': dict(project.speakers), 'faces': dict(project.faces),
+        'text': project.entries, 'links': project.links or {}, 'similar': catalog.similar, 'speakers': dict(project.speakers), 'faces': dict(project.faces),
         # the exporter's name (settings "author") stays on this computer
         'settings': {k: v for k, v in project.settings.items() if k != 'author'},
         'project_credits': dict(project.credits or {}), 'images': dict(project.images),

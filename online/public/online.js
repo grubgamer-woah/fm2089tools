@@ -505,7 +505,9 @@ async function handle(path, q, method, body) {
         stat_icons: (O.project.settings || {}).stat_icons ?? true, controls: O.layout.controls}];
     case '/api/catalog':
       return [200, {entries: allEntries(), project: projectMap(), speakers: speakerMap(), default_speakers: O.layout.default_speakers,
-        faces: faceMap(), default_faces: O.layout.default_faces, portraits: Object.keys(O.portraits)}];
+        faces: faceMap(), default_faces: O.layout.default_faces, portraits: Object.keys(O.portraits),
+        links: O.layout.links || {}, similar: O.layout.similar || []}];
+    case '/api/link': return [200, {ok: false, error: 'Lines are linked and unlinked in the PC Studio; its next online pack brings the change here.'}];
     case '/api/font': return [200, O.font];
     case '/api/stamp': case '/api/job': return [200, {}];
     case '/api/check': {
@@ -1336,8 +1338,24 @@ function statLockError(id, en) {
   if (!now || now[1] !== old[1]) return `Only the model name can change on a stat line (the part before ${e.jp.includes('«g:24»') ? '«g:24»' : '":"'}). The stats are locked.`;
   return null;
 }
-// the other lines a save changes: a part name's clones, or every stat line of the same model ([id, after] pairs)
-function linkedLines(id, after) {
+// the other lines a save changes: a part name's clones, every stat line of the same model, or the lines the game
+// stores twice (the master and its linked copies, links.py in the Studio) ([id, after] pairs)
+function linkedLines(id, after) { return [...partsLines(id, after), ...copyLines(id, after)]; }
+const SHARED = ['en', 'mtl', 'edited', 'done'];
+function copyLines(id, after) {
+  const links = O.layout.links || {}, master = links[id] || id;
+  const before = entryOf(id);
+  if (SHARED.every(f => JSON.stringify(before[f]) === JSON.stringify(after[f]))) return [];
+  const out = [];
+  for (const id2 of [master, ...Object.keys(links).filter(f => links[f] === master)]) {
+    if (id2 === id || !O.byId[id2]) continue;
+    const cur = entryOf(id2), next = {...cur};
+    for (const f of SHARED) { if (after[f] === undefined) delete next[f]; else next[f] = after[f]; }
+    if (JSON.stringify(next) !== JSON.stringify(cur)) out.push([id2, next]);
+  }
+  return out;
+}
+function partsLines(id, after) {
   const k = O.parts?.groupOf[id];
   if (!k || (entryOf(id).en || '') === (after.en || '')) return [];
   const out = [], mine = splitStat(after.en, jpOf(id));
@@ -2245,7 +2263,7 @@ async function uploadPack(pack, status) {
   await fb.setDoc(ref('meta', 'portraits'), {json: JSON.stringify(pack.portraits)});
   const layout = {groups: pack.groups, dialogue_groups: pack.dialogue_groups, screen_width: pack.screen_width, hero: pack.hero,
     controls: pack.controls, control_range: pack.control_range, default_speakers: pack.default_speakers, default_faces: pack.default_faces,
-    credits: pack.credits};
+    credits: pack.credits, links: pack.links || {}, similar: pack.similar || []};
   await fb.setDoc(ref('meta', 'script'), {version: 2, made: pack.made, layout: JSON.stringify(layout), uploaded: {n: O.name, e: O.email, t: now()}});
   return kept;
 }

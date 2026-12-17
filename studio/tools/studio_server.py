@@ -35,7 +35,16 @@ class State:
             if not self.project.changed_on_disk():
                 return False
             self.project = core.Project(self.project.path)
+            self.seed_links()
             return True
+
+    def seed_links(self):
+        """A project without links gets every copy the game stores twice linked to its master (links.py)."""
+        if self.catalog and self.project.links is None:
+            differed = core.links.seed(self.catalog, self.project)
+            self.project.save()
+            print(f'Linked {len(self.project.links)} copies to their master lines; '
+                  f'{len(differed)} copies had other English (kept in their notes)')
 
     def load(self):
         path, info = core.find_rom()
@@ -43,6 +52,7 @@ class State:
             self.catalog, self.rom_problem = None, info
         else:
             self.catalog, self.rom_problem = core.Catalog(path), None
+            self.seed_links()
 
 
 STATE = None
@@ -146,6 +156,7 @@ class Handler(BaseHTTPRequestHandler):
                 with STATE.lock:
                     return self.send(200, {'entries': STATE.catalog.entries, 'project': STATE.project.entries,
                                            'speakers': STATE.project.speakers, 'default_speakers': core.DEFAULT_SPEAKERS,
+                                           'links': STATE.project.links or {}, 'similar': STATE.catalog.similar,
                                            'faces': STATE.project.faces, 'default_faces': core.portraits.SPEAKER_FACES,
                                            'portraits': STATE.catalog.portraits.faces})
             if path == '/api/portrait':
@@ -244,14 +255,26 @@ class Handler(BaseHTTPRequestHandler):
                 if res['errors'] and not data.get('force'):
                     return self.send(200, {'ok': False, **res})
                 with STATE.lock:
-                    STATE.project.set(sid, en=data.get('en'), note=data.get('note'), done=data.get('done'),
+                    changed = STATE.project.set(sid, en=data.get('en'), note=data.get('note'), done=data.get('done'),
                                       mtl=data.get('mtl'), edited=data.get('edited'),
                                       # only kept when it differs from the Studio's own not-in-game list
                                       hidden=None if 'hidden' not in data else
                                       '' if bool(data['hidden']) == bool(cat.by_id[sid][2].get('unused')) else data['hidden'])
                     STATE.project.save()
                     saved = STATE.project.entries.get(sid, {})
-                return self.send(200, {'ok': True, 'entry': saved, **res})
+                    # the master and every linked copy, when the line is linked
+                    others = {i: STATE.project.entries.get(i, {}) for i in changed}
+                return self.send(200, {'ok': True, 'entry': saved, 'entries': others, **res})
+            if path == '/api/link':
+                data = json.loads(self.body())
+                sid, master = data['id'], data.get('master')
+                if sid not in cat.by_id or (master and master not in cat.by_id):
+                    return self.send(404, {'error': 'unknown entry'})
+                with STATE.lock:
+                    changed = STATE.project.link(sid, master)
+                    STATE.project.save()
+                    return self.send(200, {'ok': True, 'links': STATE.project.links,
+                                           'entries': {i: STATE.project.entries.get(i, {}) for i in changed}})
             if path == '/api/speaker':
                 data = json.loads(self.body())
                 jp, en = data['jp'], (data.get('en') or '').strip()

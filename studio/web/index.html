@@ -51,9 +51,12 @@
         <option value="edited">Edited by a person</option>
         <option value="english">Already English in game</option>
         <option value="hidden">Not in game (hidden)</option>
+        <option value="linked">Linked lines (masters and copies)</option>
+        <option value="similar">Similar lines, not linked</option>
       </select></label>
       <label class="check"><input id="empty" type="checkbox"> Include empty entries</label>
       <label class="check" title="Hide text the game never shows, such as test messages and graphics the group's pictures replace (the Wanzer setup buttons). Hidden text is never counted in the totals."><input id="hide-unused" type="checkbox" checked> Hide text not in game</label>
+      <label class="check" title="Some base talks are stored twice by the game (one copy per mission choice). A linked copy uses its master line's English, so only the master is listed while this is ticked."><input id="hide-copies" type="checkbox" checked> Hide linked copies</label>
     </section>
     <div class="workspace">
       <section class="catalog">
