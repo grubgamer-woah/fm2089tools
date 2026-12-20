@@ -1,0 +1,9 @@
+# Per mission script index (= title file number - 1).
+# 0 = End Phase skip: destroy hostiles, run after-attack victory check
+# 1 = End Phase skip: destroy hostiles, run after-move victory check
+# 0xff = End Phase skip off (victory needs a boss/area/story event); L+R one-hit kills still work
+SAFE_T4={1,3,4,5,12,14,15,22,26,30,32,33,34,35,40,42,50,53}
+SAFE_T1={2,13,25,29,49}
+TAB=[0xff]*62
+for f in SAFE_T4: TAB[f-1]=0
+for f in SAFE_T1: TAB[f-1]=1
