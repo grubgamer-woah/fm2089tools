@@ -173,6 +173,11 @@ def main():
         project.set_speaker('レイン', 'Rain')
         e = next(e for e in cat.entries if e['speaker'] == 'レイン')
         assert cat.check(e['id'], 'Hi.', project.speakers)['full'] == 'Rain:\nHi.'
+        long = ' '.join(['Wanzer'] * 40)  # story lines are wrapped between words, never mid-word
+        res = cat.check(e['id'], long, project.speakers)
+        assert res['wrapped'].replace('\n', ' ') == long and '\n' in res['wrapped'], res['wrapped']
+        assert max(res['widths']) <= core.TEXT_BOX_WIDTH and not any('lines' in w for w in res['warnings']), res
+        assert all(core.wrap_text(line, 0, cat.wrap_width, core.TEXT_BOX_WIDTH) == line for line in res['wrapped'].split('\n'))
         faces = cat.portraits
         assert all(f in faces.paths for f in portraits.SPEAKER_FACES.values())
         for face in ('Rain', 'Falcon', 'Brown'):  # small face art and a bust-up crop

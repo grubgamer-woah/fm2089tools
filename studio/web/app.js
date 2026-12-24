@@ -354,6 +354,21 @@ async function check() {
   if (!text) { $('#msgs').innerHTML = ''; $('#widths').textContent = 'Preview shows the Japanese because there is no English yet.'; return; }
   const r = await api('/api/check', {id, en: text});
   if (id !== S.current) return;
+  // story lines come back wrapped between words (spaces become line breaks, so the cursor stays put)
+  const box = $('#en');
+  if (r.wrapped !== undefined && r.wrapped !== text && box.value === text && r.wrapped.length === text.length) {
+    const [a, b] = [box.selectionStart, box.selectionEnd];
+    if (S.dirty && document.activeElement === box) {
+      // while typing, put each break in as an edit so Ctrl+Z still works
+      for (let i = 0; i < text.length; i++) {
+        if (r.wrapped[i] === text[i]) continue;
+        box.setSelectionRange(i, i + 1);
+        if (!document.execCommand('insertText', false, r.wrapped[i])) { box.value = r.wrapped; break; }
+      }
+    } else box.value = r.wrapped;
+    box.setSelectionRange(a, b);
+    drawPreview(fullText(S.byId[id], r.wrapped), S.byId[id]);
+  }
   $('#widths').textContent = `Line widths: ${r.widths.join(' / ')} px · warning above ${r.limit} px · screen is ${S.config.screen_width} px`;
   $('#msgs').innerHTML = r.errors.map(m => `<li class="error">✖ ${esc(m)}</li>`).join('') + r.warnings.map(m => `<li class="warning">⚠ ${esc(m)}</li>`).join('');
 }

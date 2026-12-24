@@ -52,6 +52,7 @@ class State:
             self.catalog, self.rom_problem = None, info
         else:
             self.catalog, self.rom_problem = core.Catalog(path), None
+            core.extra_fonts(self.catalog, self.project)  # story lines wrap to fit these fonts too
             self.seed_links()
 
 
@@ -250,6 +251,8 @@ class Handler(BaseHTTPRequestHandler):
                 sid = data['id']
                 if sid not in cat.by_id:
                     return self.send(404, {'error': f'unknown entry {sid}'})
+                if data.get('en'):
+                    data['en'] = cat.wrap(sid, data['en'], STATE.project.speakers)
                 res = cat.check(sid, data.get('en') or '', STATE.project.speakers) if data.get('en') else {'errors': [], 'warnings': [], 'widths': []}
                 res.pop('tokens', None)
                 if res['errors'] and not data.get('force'):

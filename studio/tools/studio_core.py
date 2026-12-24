@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import string
 import sys
 from pathlib import Path
 
@@ -124,6 +125,38 @@ def find_rom(folders=None):
     return None, f'Put the Japanese ROM (.nds) in {ROM_DIR}'
 
 
+# the name entry screen takes up to 5 letters, digits or marks (heroname.SLOT)
+HERO_MAX_LETTERS = 5
+HERO_KEYS = string.ascii_letters + string.digits + '!?.-&'
+
+
+def widest_name(font):
+    """The widest hero name a player can type, as plain text in this font."""
+    keys = [ch for ch in HERO_KEYS if font.char_glyph(ch) is not None]
+    if not keys:
+        return HERO_DEFAULT
+    return max(keys, key=lambda ch: font.advance(font.char_glyph(ch))) * HERO_MAX_LETTERS
+
+
+def wrap_text(text, start, width, limit):
+    """Turn spaces into line breaks so that no line is wider than limit, where a space allows it.
+
+    width(line) measures one line; spaces before position start (the speaker's name) are never broken.
+    Each break replaces one space, so the text keeps its length (a cursor in it stays put)."""
+    chars, pos = list(text), 0
+    for line in text.split('\n'):
+        line_start, last = pos, None
+        cuts = [i for i, ch in enumerate(line) if ch == ' '] + [len(line)]
+        for j in cuts:
+            if last is not None and width(''.join(chars[line_start:pos+j]).rstrip(' ')) > limit:
+                chars[last] = '\n'
+                line_start, last = last+1, None
+            if j < len(line) and pos+j >= start and pos+j > line_start:
+                last = pos+j
+        pos += len(line)+1
+    return ''.join(chars)
+
+
 class Catalog:
     """Every string in every .msg file of the clean ROM."""
 
@@ -145,6 +178,8 @@ class Catalog:
         if self.group:
             self.font_data, self.copy_base = options.add_stat_glyphs(self.font_data, staticons.ICONS)
         self.font = fontdata.Font(self.font_data)
+        # story lines are wrapped to fit the text box in every one of these fonts (set_wrap_fonts adds the extra ones)
+        self.wrap_fonts = [self.font]
         self.portraits = portraits.Portraits(self.rom)
         self.titles = titles.Titles(self.rom)
         # The En+Ko fan patch's name entry screens are used when that ROM sits next to the Japanese one
@@ -299,9 +334,35 @@ class Catalog:
             warning = f'The speaker "{e["speaker"]}" has no English name yet, so the Japanese name is used'
         return f'{name}:' + ('\n' if e['speaker_own_line'] else ' ') + text, warning
 
-    def check(self, entry_id, text, speakers=None):
-        """Return dict with tokens, errors and warnings for an English string."""
+    def wrap(self, entry_id, text, speakers=None):
+        """Story English with line breaks put in at spaces wherever a line would run past the text box.
+
+        The game breaks an over-long line wherever it runs out of room, even in the middle of a word,
+        so the Studio breaks it first, between words. Line breaks already in the English are kept.
+        The hero's name counts as the widest name a player can type, and every font of the game's
+        Font option is measured, so no choice in game can push a word past the edge."""
         _, _, e = self.by_id[entry_id]
+        if e['group'] not in DIALOGUE_GROUPS or not text:
+            return text
+        full, _ = self.full_text(e, text, speakers or {})
+        start = len(full) - len(text)
+        return wrap_text(full, start, self.wrap_width, TEXT_BOX_WIDTH)[start:]
+
+    def wrap_width(self, line):
+        """Pixel width of one line of English in the widest of the wrap fonts."""
+        widest = 0
+        for font in self.wrap_fonts:
+            name = widest_name(font)
+            toks, _ = msgcodec.text_to_tokens(line.replace(HERO_NAME, name), font)
+            widest = max(widest, msgcodec.line_widths(toks, font)[0])
+        return widest
+
+    def check(self, entry_id, text, speakers=None):
+        """Return dict with tokens, errors and warnings for an English string.
+
+        Story English is checked (and built) as wrap() leaves it; 'wrapped' holds that English."""
+        _, _, e = self.by_id[entry_id]
+        text = self.wrap(entry_id, text, speakers)
         body = text
         text, speaker_warning = self.full_text(e, text, speakers or {})
         toks, errors = msgcodec.text_to_tokens(text, self.font)
@@ -313,17 +374,20 @@ class Catalog:
                 errors.append(f'Line {n} is {w} px, wider than the DS screen ({SCREEN_WIDTH} px)')
             elif w > limit:
                 if e['group'] in DIALOGUE_GROUPS:
-                    warnings.append(f'Line {n} is {w} px; the text box wraps mid-word past {limit} px')
+                    warnings.append(f'Line {n} is {w} px with no space to break it at; '
+                                    f'the text box wraps mid-word past {limit} px')
                 else:
                     warnings.append(f'Line {n} is {w} px; the widest Japanese line in this file is {limit} px')
-        if len(widths) > e['lines']:
+        # the dialogue box shows the lines a page at a time, so only fixed slots care how many there are
+        if len(widths) > e['lines'] and e['group'] not in DIALOGUE_GROUPS:
             warnings.append(f'{len(widths)} lines; the Japanese has {e["lines"]}')
         jp_codes = sorted(set(re.findall(r'«(?!g:)[^»]+»', e['body'])))
         en_codes = set(re.findall(r'«(?!g:)[^»]+»', body.upper()))
         missing = [c for c in jp_codes if c.upper() not in en_codes]
         if missing:
             warnings.append('Codes from the Japanese are missing: ' + ' '.join(missing))
-        return {'tokens': toks, 'errors': errors, 'warnings': warnings, 'widths': widths, 'limit': limit, 'full': text}
+        return {'tokens': toks, 'errors': errors, 'warnings': warnings, 'widths': widths, 'limit': limit, 'full': text,
+                'wrapped': body}
 
 
 class Project:
@@ -695,6 +759,8 @@ def compose_images(catalog, project, log=print):
 def compose(catalog, project):
     """Return ({rom path: new .msg bytes}, problems)."""
     per_file, problems = {}, []
+    # the game's Config menu options (options.py): extra fonts from the workspace's font sheets
+    sheets, problems = extra_fonts(catalog, project)
     # the group's stat icons replace the stat names of the parts info (they come with the group's font)
     icons = project.settings.get(staticons.SETTING, True) and catalog.copy_base is not None
     for sid, p in project.entries.items():
@@ -728,14 +794,9 @@ def compose(catalog, project):
                                               catalog.group.name_keys() if catalog.group else None)
         for i, ch in name_chars.items():
             per_file.setdefault('MsgLabels_font.msg', {})[i] = msgcodec.tokens_to_bytes([('g', catalog.font.char_glyph(ch))])
-    # the game's Config menu options (options.py): extra fonts from the workspace's font sheets
+    # the Config menu Font option lists the extra fonts
     fonts, font_names = [], [options.DEFAULT_FONT_NAME]
-    for name, path in fontsheet.find(project.path.parent):
-        try:
-            letters = fontsheet.load(path.read_bytes())
-        except ValueError as error:
-            problems.append({'id': options.entry_id('font_label'), 'level': 'error', 'message': f'Font sheet {path.name}: {error}'})
-            continue
+    for name, letters in sheets:
         fonts.append(letters)
         font_names.append(name)
         problems += font_warnings(catalog, project, name, fontsheet.font_with(catalog.font_data, letters))
@@ -795,21 +856,35 @@ def compose(catalog, project):
     return files, problems
 
 
+def extra_fonts(catalog, project):
+    """([(name, letters)], problems) for the font sheets in the workspace (the game's Font option).
+
+    Story lines are wrapped to fit in these fonts too, so the Catalog's wrap_fonts are set here."""
+    fonts, problems = [], []
+    for name, path in fontsheet.find(project.path.parent):
+        try:
+            fonts.append((name, fontsheet.load(path.read_bytes())))
+        except ValueError as error:
+            problems.append({'id': options.entry_id('font_label'), 'level': 'error', 'message': f'Font sheet {path.name}: {error}'})
+    catalog.wrap_fonts = [catalog.font] + [fontsheet.font_with(catalog.font_data, letters) for _, letters in fonts]
+    return fonts, problems
+
+
 def font_warnings(catalog, project, name, font):
     """Story lines that run past the text box when drawn in an extra font (one warning in all)."""
     over = []
     for sid, p in project.entries.items():
         if 'en' not in p or sid not in catalog.by_id or catalog.by_id[sid][2]['group'] not in DIALOGUE_GROUPS:
             continue
-        text, _ = catalog.full_text(catalog.by_id[sid][2], p['en'], project.speakers)
+        text, _ = catalog.full_text(catalog.by_id[sid][2], catalog.wrap(sid, p['en'], project.speakers), project.speakers)
         toks, errors = msgcodec.text_to_tokens(text.replace(HERO_NAME, HERO_DEFAULT), font)
         if not errors and max(msgcodec.line_widths(toks, font)) > TEXT_BOX_WIDTH:
             over.append(sid)
     if not over:
         return []
     return [{'id': over[0], 'level': 'warning', 'message':
-             f'In the font "{name}", {len(over)} story lines run past the {TEXT_BOX_WIDTH} px text box '
-             f'(the game wraps them mid-word), for example ' + ', '.join(over[:5])}]
+             f'In the font "{name}", {len(over)} story lines have a word that runs past the {TEXT_BOX_WIDTH} px text box '
+             f'(the game wraps it mid-word), for example ' + ', '.join(over[:5])}]
 
 
 def build(catalog, project, out_root=BUILDS, log=print):

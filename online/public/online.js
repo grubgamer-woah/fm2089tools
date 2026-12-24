@@ -595,7 +595,45 @@ function fullText(e, text, speakers) {
   return [`${name}:` + (e.speaker_own_line ? '\n' : ' ') + text, warning];
 }
 
+// the name entry screen takes up to 5 letters, digits or marks; the widest is what the wrap counts
+function widestName() {
+  if (O.widestName) return O.widestName;
+  const keys = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!?.-&'].filter(ch => O.font.lookup[ch] !== undefined);
+  const w = ch => lineWidths(tokens(ch)[0])[0];
+  O.widestName = keys.length ? keys.reduce((a, b) => w(b) > w(a) ? b : a).repeat(5) : O.layout.hero[1];
+  return O.widestName;
+}
+
+// Turn spaces into line breaks so that no line is wider than limit (studio_core.wrap_text)
+function wrapText(text, start, width, limit) {
+  const chars = [...text.split('')]; let pos = 0;
+  for (const line of text.split('\n')) {
+    let lineStart = pos, last = null;
+    const cuts = [];
+    for (let i = 0; i < line.length; i++) if (line[i] === ' ') cuts.push(i);
+    cuts.push(line.length);
+    for (const j of cuts) {
+      if (last !== null && width(chars.slice(lineStart, pos + j).join('').replace(/ +$/, '')) > limit) {
+        chars[last] = '\n'; lineStart = last + 1; last = null;
+      }
+      if (j < line.length && pos + j >= start && pos + j > lineStart) last = pos + j;
+    }
+    pos += line.length + 1;
+  }
+  return chars.join('');
+}
+
+// Story English with line breaks between words wherever the game would break a line mid-word (Catalog.wrap)
+function wrap(id, text, speakers) {
+  const e = O.byId[id].e;
+  if (!text || !O.layout.dialogue_groups.includes(e.group)) return text;
+  const [full] = fullText(e, text, speakers), start = full.length - text.length, name = widestName();
+  const width = line => lineWidths(tokens(line.split(O.layout.hero[0]).join(name))[0])[0];
+  return wrapText(full, start, width, O.layout.text_box_width || e.limit).slice(start);
+}
+
 function check(id, text, speakers) {
+  text = wrap(id, text, speakers);
   const e = O.byId[id].e, body = text, [hero, heroDefault] = O.layout.hero;
   const [full, speakerWarning] = fullText(e, text, speakers);
   const [toks, errors] = tokens(full);
@@ -604,15 +642,16 @@ function check(id, text, speakers) {
   const limit = e.limit, screen = O.layout.screen_width, dialogue = O.layout.dialogue_groups.includes(e.group);
   widths.forEach((w, n) => {
     if (w > screen) errors.push(`Line ${n + 1} is ${w} px, wider than the DS screen (${screen} px)`);
-    else if (w > limit) warnings.push(dialogue ? `Line ${n + 1} is ${w} px; the text box wraps mid-word past ${limit} px`
+    else if (w > limit) warnings.push(dialogue ? `Line ${n + 1} is ${w} px with no space to break it at; the text box wraps mid-word past ${limit} px`
                                                : `Line ${n + 1} is ${w} px; the widest Japanese line in this file is ${limit} px`);
   });
-  if (widths.length > e.lines) warnings.push(`${widths.length} lines; the Japanese has ${e.lines}`);
+  // the dialogue box shows the lines a page at a time, so only fixed slots care how many there are
+  if (widths.length > e.lines && !dialogue) warnings.push(`${widths.length} lines; the Japanese has ${e.lines}`);
   const jpCodes = [...new Set(e.body.match(/«(?!g:)[^»]+»/g) || [])].sort();
   const enCodes = new Set(body.toUpperCase().match(/«(?!g:)[^»]+»/g) || []);
   const missing = jpCodes.filter(c => !enCodes.has(c.toUpperCase()));
   if (missing.length) warnings.push('Codes from the Japanese are missing: ' + missing.join(' '));
-  return {tokens: toks, errors, warnings, widths, limit, full};
+  return {tokens: toks, errors, warnings, widths, limit, full, wrapped: body};
 }
 
 function validate() {
@@ -658,6 +697,7 @@ function entryUpdates(id, after, args, who = {n: O.name, e: O.email}) {
 async function saveEntry(data) {
   const id = data.id;
   if (!O.byId[id]) return {error: `unknown entry ${id}`};
+  if (data.en) data = {...data, en: wrap(id, data.en, speakerMap())};
   let res = {errors: [], warnings: [], widths: []};
   if (data.en) { res = check(id, data.en, speakerMap()); delete res.tokens; }
   if (res.errors.length && !data.force) return {ok: false, ...res};
