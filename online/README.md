@@ -15,7 +15,8 @@ How the script travels:
 1. **Studio to web.** In the desktop Studio, click **Online pack**. It saves `FM2089 online script.json`
    (the text, notes, flags, speaker names and portraits, the game font and the credits) in its `exports`
    folder. An admin uploads it with **Upload pack**. Lines nobody changed online take the pack's version;
-   lines changed online keep theirs.
+   lines changed online keep theirs. English and notes are compared separately; a note changed online keeps its text, but its
+   "Literal:" line is replaced by the pack's "EN2:" line (the group sheet's EN2 wording) when there is one.
 2. **Web to Studio.** **Export script** downloads every change made online since the last upload as a
    script `.md` (English, notes, Done and Hidden flags, speaker names, portraits and the credits). In the
    Studio, **Import script** loads it and asks you to pick wherever you also changed something since that

@@ -2313,7 +2313,18 @@ $('#pack-file').onchange = async ev => {
   }
 };
 
-// Lines nobody changed online take the pack's text and flags; lines changed online keep theirs. Either way the pack's
+// A note changed online keeps its online text, but its "Literal:" (or older "EN2:") line gives way to the pack's "EN2:"
+// line, the wording of the group sheet's EN2 column
+const REFERENCE_LINE = /^(Literal|EN2): .*$/m;
+function mergeNote(cur, seed, fresh) {
+  if (cur === seed) return fresh;
+  const en2 = (/^EN2: .*$/m.exec(fresh) || [])[0];
+  if (!en2) return cur;
+  return REFERENCE_LINE.test(cur) ? cur.replace(REFERENCE_LINE, () => en2) : (cur ? cur + '\n' : '') + en2;
+}
+
+// Lines nobody changed online take the pack's text and flags; lines changed online keep theirs. The English and the note are
+// compared separately, so a change to one doesn't hold back the other. Either way the pack's
 // text becomes the new "last upload" that Export script compares against.
 async function uploadPack(pack, status) {
   const byFile = {};
@@ -2327,10 +2338,11 @@ async function uploadPack(pack, status) {
     for (const e of entries) {
       const t = pack.text[e.id] || {}, cur = {};
       for (const f of FIELDS) if ((old[f] || {})[e.id] !== undefined) cur[f] = old[f][e.id];
-      const textChanged = old.entries && ((cur.en || '') !== ((old.seed || {})[e.id] || '') || (cur.note || '') !== ((old.seedNote || {})[e.id] || ''));
+      const enChanged = old.entries && (cur.en || '') !== ((old.seed || {})[e.id] || '');
       const flagsChanged = old.entries && flags(cur) !== ((old.seedFlags || {})[e.id] ?? flags({}));
-      const pick = textChanged || flagsChanged ? cur : t;
-      if (textChanged && (cur.en || '') !== (t.en || '')) kept++;
+      const pick = {...(enChanged || (flagsChanged && (cur.en || '') === (t.en || '')) ? cur : t)};
+      pick.note = old.entries ? mergeNote(cur.note || '', (old.seedNote || {})[e.id] || '', t.note || '') : t.note;
+      if (enChanged && (cur.en || '') !== (t.en || '')) kept++;
       for (const f of FIELDS) if (pick[f] !== undefined && pick[f] !== '') d[f][e.id] = pick[f];
       if (t.en) d.seed[e.id] = t.en;
       if (t.note) d.seedNote[e.id] = t.note;
